@@ -1,13 +1,13 @@
-import urllib
-import urllib2
-from StringIO import StringIO
+import urllib.request, urllib.parse, urllib.error
+import urllib.request, urllib.error, urllib.parse
+from io import StringIO
 import gzip
 import json as real_json
 
 __author__ = 'bromix'
 
 
-class ErrorHandler(urllib2.HTTPDefaultErrorHandler):
+class ErrorHandler(urllib.request.HTTPDefaultErrorHandler):
     def http_error_default(self, req, fp, code, msg, hdrs):
         infourl = urllib.addinfourl(fp, hdrs, req.get_full_url())
         infourl.status = code
@@ -15,7 +15,7 @@ class ErrorHandler(urllib2.HTTPDefaultErrorHandler):
         return infourl
 
 
-class NoRedirectHandler(urllib2.HTTPRedirectHandler):
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def http_error_302(self, req, fp, code, msg, headers):
         infourl = urllib.addinfourl(fp, headers, req.get_full_url())
         infourl.status = code
@@ -32,7 +32,7 @@ class Response:
     def __init__(self):
         self.headers = {}
         self.code = -1
-        self.text = u''
+        self.text = ''
         self.status_code = -1
 
     def read(self):
@@ -60,7 +60,7 @@ def _request(method, url,
     if not headers:
         headers = {}
 
-    url = urllib.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+    url = urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
     handlers = []
 
     # starting with python 2.7.9 urllib verifies every https request
@@ -71,58 +71,42 @@ def _request(method, url,
             ssl_context = ssl.create_default_context()
             ssl_context.check_hostname = False
             ssl_context.verify_mode = ssl.CERT_NONE
-            handlers.append(urllib2.HTTPSHandler(context=ssl_context))
+            handlers.append(urllib.request.HTTPSHandler(context=ssl_context))
 
     # handlers.append(urllib2.HTTPCookieProcessor())
     # handlers.append(ErrorHandler)
     if not allow_redirects:
         handlers.append(NoRedirectHandler)
-    opener = urllib2.build_opener(*handlers)
+    opener = urllib.request.build_opener(*handlers)
     opener.addheaders = []  # Removes default User-Agent
 
     query = ''
-    if params:
-        for key in params:
-            value = params[key]
-            if isinstance(value, str):
-                value = value.decode('utf-8')
-            params[key] = value.encode('utf-8')
-        query = urllib.urlencode(params)
     if query:
         url += '?' + query
-    request = urllib2.Request(url)
+    request = urllib.request.Request(url)
     if headers:
         for key in headers:
-            request.add_header(key, str(unicode(headers[key]).encode('utf-8')))
+            request.add_header(key, headers[key])
     if data or json:
         if headers.get('Content-Type', '').startswith('application/x-www-form-urlencoded') or data:
             # transform a string into a map of values
-            if isinstance(data, basestring):
+            if isinstance(data, str):
                 _data = data.split('&')
                 data = {}
                 for item in _data:
                     name, value = item.split('=')
                     data[name] = value
 
-            # encode each value
-            for key in data:
-                data[key] = data[key]
-                if isinstance(data[key], unicode):
-                    data[key] = data[key].encode('utf-8')
-
             # urlencode
-            request.data = urllib.urlencode(data)
+            request.data = urllib.parse.urlencode(data)
         elif headers.get('Content-Type', '').startswith('application/json') and data:
-            request.data = real_json.dumps(data).encode('utf-8')
+            request.data = real_json.dumps(data)
         elif json:
-            request.data = real_json.dumps(json).encode('utf-8')
+            request.data = real_json.dumps(json)
         else:
-            if not isinstance(data, basestring):
+            if not isinstance(data, str):
                 data = str(data)
 
-            if isinstance(data, str):
-                data = data.encode('utf-8')
-                pass
             request.data = data
     elif method.upper() in ('POST', 'PUT'):
         request.data = 'null'
@@ -131,7 +115,7 @@ def _request(method, url,
     response = None
     try:
         response = opener.open(request, timeout=timeout)
-    except urllib2.HTTPError, e:
+    except urllib.error.HTTPError as e:
         # HTTPError implements addinfourl, so we can use the exception to construct a response
         if isinstance(e, urllib2.addinfourl):
             response = e
@@ -142,11 +126,11 @@ def _request(method, url,
     if response.headers.get('Content-Encoding', '').startswith('gzip'):
         buf = StringIO(response.read())
         f = gzip.GzipFile(fileobj=buf)
-        result.text = f.read()
+        result.text = f.read().decode()
     elif stream:
         return result
     else:
-        result.text = response.read()
+        result.text = response.read().decode()
     return result
 
 
