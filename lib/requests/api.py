@@ -1,38 +1,16 @@
-import urllib
-import urllib2
-from StringIO import StringIO
-import gzip
 import json as real_json
+from urllib.parse import quote, urlencode
 
-__author__ = 'bromix'
+import xbmcvfs
 
-
-class ErrorHandler(urllib2.HTTPDefaultErrorHandler):
-    def http_error_default(self, req, fp, code, msg, hdrs):
-        infourl = urllib.addinfourl(fp, hdrs, req.get_full_url())
-        infourl.status = code
-        infourl.code = code
-        return infourl
-
-
-class NoRedirectHandler(urllib2.HTTPRedirectHandler):
-    def http_error_302(self, req, fp, code, msg, headers):
-        infourl = urllib.addinfourl(fp, headers, req.get_full_url())
-        infourl.status = code
-        infourl.code = code
-        return infourl
-
-    http_error_300 = http_error_302
-    http_error_301 = http_error_302
-    http_error_303 = http_error_302
-    http_error_307 = http_error_302
+from .exceptions import HTTPError
 
 
 class Response:
     def __init__(self):
         self.headers = {}
         self.code = -1
-        self.text = u''
+        self.text = ""
         self.status_code = -1
 
     def read(self):
@@ -41,132 +19,103 @@ class Response:
     def json(self):
         return real_json.loads(self.text)
 
+    def raise_for_status(self):
+        if self.status_code == -1:
+            raise HTTPError("HTTP request failed")
 
-def _request(method, url,
-             params=None,
-             data=None,
-             headers=None,
-             cookies=None,
-             files=None,
-             auth=None,
-             timeout=None,
-             allow_redirects=False,
-             proxies=None,
-             hooks=None,
-             stream=None,
-             verify=False,
-             cert=None,
-             json=None):
-    if not headers:
-        headers = {}
 
-    url = urllib.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
-    handlers = []
+def _request(
+    method,
+    url,
+    params=None,
+    data=None,
+    headers=None,
+    cookies=None,
+    files=None,
+    auth=None,
+    timeout=None,
+    allow_redirects=False,
+    proxies=None,
+    hooks=None,
+    stream=None,
+    verify=False,
+    cert=None,
+    json=None,
+):
+    if not url.lower().startswith(("http://", "https://")):
+        raise ValueError("Only HTTP and HTTPS URLs are supported")
 
-    # starting with python 2.7.9 urllib verifies every https request
-    if False is verify:
-        import sys
-        if sys.version_info >= (2, 7, 9):
-            import ssl
-            ssl_context = ssl.create_default_context()
-            ssl_context.check_hostname = False
-            ssl_context.verify_mode = ssl.CERT_NONE
-            handlers.append(urllib2.HTTPSHandler(context=ssl_context))
+    if verify and url.lower().startswith("https://"):
+        raise NotImplementedError("Xodi VFS does not support certificate verification")
 
-    # handlers.append(urllib2.HTTPCookieProcessor())
-    # handlers.append(ErrorHandler)
-    if not allow_redirects:
-        handlers.append(NoRedirectHandler)
-    opener = urllib2.build_opener(*handlers)
-    opener.addheaders = []  # Removes default User-Agent
-
-    query = ''
+    url = quote(url.partition("#")[0], safe="%/:=&?~+!$,;'@()*[]")
     if params:
-        for key in params:
-            value = params[key]
-            if isinstance(value, str):
-                value = value.decode('utf-8')
-            params[key] = value.encode('utf-8')
-        query = urllib.urlencode(params)
-    if query:
-        url += '?' + query
-    request = urllib2.Request(url)
-    if headers:
-        for key in headers:
-            request.add_header(key, str(unicode(headers[key]).encode('utf-8')))
-    if data or json:
-        if headers.get('Content-Type', '').startswith('application/x-www-form-urlencoded') or data:
-            # transform a string into a map of values
-            if isinstance(data, basestring):
-                _data = data.split('&')
-                data = {}
-                for item in _data:
-                    name, value = item.split('=')
-                    data[name] = value
+        url += ("&" if "?" in url else "?") + urlencode(params, doseq=True)
 
-            # encode each value
-            for key in data:
-                data[key] = data[key]
-                if isinstance(data[key], unicode):
-                    data[key] = data[key].encode('utf-8')
+    options = {"seekable": "0"}
+    if not allow_redirects:
+        options["redirect-limit"] = 0
+    if timeout is not None:
+        options["connection-timeout"] = timeout
 
-            # urlencode
-            request.data = urllib.urlencode(data)
-        elif headers.get('Content-Type', '').startswith('application/json') and data:
-            request.data = real_json.dumps(data).encode('utf-8')
-        elif json:
-            request.data = real_json.dumps(json).encode('utf-8')
-        else:
-            if not isinstance(data, basestring):
-                data = str(data)
+    # The ! prefix distinguishes HTTP headers from VFS options.
+    for name, value in (headers or {}).items():
+        options["!" + name] = value
 
-            if isinstance(data, str):
-                data = data.encode('utf-8')
-                pass
-            request.data = data
-    elif method.upper() in ('POST', 'PUT'):
-        request.data = 'null'
-    request.get_method = lambda: method
+    if data is None and json is not None:
+        data = real_json.dumps(json)
+        if not any(name.lower() == "content-type" for name in headers or {}):
+            options["!Content-Type"] = "application/json"
+    elif isinstance(data, (dict, list, tuple)):
+        data = urlencode(data, doseq=True)
+
+    if data is not None or method in ("POST", "PUT"):
+        from binascii import b2a_base64
+
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        options["postdata"] = b2a_base64(data or b"", newline=False)
+    default_method = "POST" if "postdata" in options else "GET"
+    if method != default_method:
+        options["customrequest"] = method
+
+    url += "|" + urlencode(options)
     result = Response()
-    response = None
-    try:
-        response = opener.open(request, timeout=timeout)
-    except urllib2.HTTPError, e:
-        # HTTPError implements addinfourl, so we can use the exception to construct a response
-        if isinstance(e, urllib2.addinfourl):
-            response = e
-
-    # process response
-    result.headers.update(response.headers)
-    result.status_code = response.getcode()
-    if response.headers.get('Content-Encoding', '').startswith('gzip'):
-        buf = StringIO(response.read())
-        f = gzip.GzipFile(fileobj=buf)
-        result.text = f.read()
-    elif stream:
-        return result
+    if method == "HEAD":
+        success = xbmcvfs.exists(url)
     else:
-        result.text = response.read()
+        # copy() reads to EOF even when the server omits Content-Length.
+        path = f"special://temp/requests-{id(result)}.tmp"
+        try:
+            success = xbmcvfs.copy(url, path)
+            if success and not stream:
+                with xbmcvfs.File(path) as response:
+                    result.text = response.read()
+        finally:
+            xbmcvfs.delete(path)
+
+    if success:
+        result.status_code = result.code = 200
     return result
 
 
 def get(url, **kwargs):
-    kwargs.setdefault('allow_redirects', True)
-    return _request('GET', url, **kwargs)
+    kwargs.setdefault("allow_redirects", True)
+    return _request("GET", url, **kwargs)
 
 
 def post(url, data=None, json=None, **kwargs):
-    kwargs.setdefault('allow_redirects', True)
-    return _request('POST', url, data=data, json=json, **kwargs)
+    kwargs.setdefault("allow_redirects", True)
+    return _request("POST", url, data=data, json=json, **kwargs)
 
 
 def put(url, data=None, json=None, **kwargs):
-    return _request('PUT', url, data=data, json=json, **kwargs)
+    return _request("PUT", url, data=data, json=json, **kwargs)
 
 
 def delete(url, **kwargs):
-    return _request('DELETE', url, **kwargs)
+    return _request("DELETE", url, **kwargs)
 
 
 def head(url, **kwargs):
-    return _request('HEAD', url, **kwargs)
+    return _request("HEAD", url, **kwargs)
